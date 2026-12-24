@@ -415,7 +415,9 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
     at_.do: | session/at.Session |
       // Another task might have restored the context in the meantime.
       if not is-context-lost_: return
-      session.send (QIDEACT cid_)
+      // If the activation failed the last time, then the context is already
+      // deactivated, and the modem may answer with an error.
+      session.send-non-check (QIDEACT cid_)
       session.send (QIACT cid_)
       is-context-lost_ = false
 

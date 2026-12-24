@@ -17,6 +17,9 @@ Tests that the driver recovers when the network deactivates the PDP context.
 */
 main:
   is-active := true
+  // Whether the context still has to be deactivated.
+  is-lost := false
+  has-coverage := true
   open-ids := {}
   modem/FakeModem? := null
   modem = FakeModem:: | command/string |
@@ -35,10 +38,12 @@ main:
       else: "ERROR"
     else if command == "AT+QIDEACT=1":
       open-ids.clear
-      "OK"
+      was-lost := is-lost
+      is-lost = false
+      was-lost ? "OK" : "ERROR"
     else if command == "AT+QIACT=1":
-      is-active = true
-      "OK"
+      is-active = has-coverage and not is-lost
+      is-active ? "OK" : "ERROR"
     else if command.starts-with "AT+QIDEACT": "ERROR"
     else if command == "AT+QIGETERROR": "+QIGETERROR: 561,open PDP context failed\r\n\r\nOK"
     else: "OK"
@@ -50,11 +55,19 @@ main:
     udp-socket := network.udp-open
 
     is-active = false
+    is-lost = true
     // The argument is the ID of the context, and not the one of a socket.
     modem.send "+QIURC: \"pdpdeact\",1"
     with-timeout --ms=3_000:
       sockets.do: | socket/tcp.Socket | expect-null socket.in.read
       expect-null udp-socket.receive
+
+    // The context can't be activated without coverage.
+    has-coverage = false
+    2.repeat:
+      expect-not-null (catch: with-timeout --ms=5_000: network.tcp-connect ADDRESS)
+    has-coverage = true
+    modem.commands.clear
 
     // New connections work, even if the old sockets aren't closed yet.
     socket := with-timeout --ms=5_000: network.tcp-connect ADDRESS
