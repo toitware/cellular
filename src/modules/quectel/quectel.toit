@@ -53,16 +53,12 @@ class Socket_:
   static ERROR-OPERATION-NOT-ALLOWED_     ::= 572
 
   state_ ::= SocketState_
-  should-pdp-deact_ := false
   cellular_/QuectelCellular ::= ?
   id_ := ?
 
   error_ := 0
 
   constructor .cellular_ .id_:
-
-  pdp-deact_:
-    should-pdp-deact_ = true
 
   closed_:
     state_.set-state CLOSE-STATE_
@@ -200,7 +196,6 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
       id_ = null
       try:
         cellular_.at_.do:
-          if should-pdp-deact_: it.send (QIDEACT id)
           if not it.is-closed:
             it.send
               QICLOSE id Duration.ZERO
@@ -276,13 +271,16 @@ class UdpSocket extends Socket_ implements udp.Socket:
 
   close:
     if id_:
-      cellular_.at_.do:
-        if not it.is-closed:
-          it.send
-            QICLOSE id_ Duration.ZERO
+      id := id_
       closed_
-      cellular_.sockets_.remove id_
       id_ = null
+      try:
+        cellular_.at_.do:
+          if not it.is-closed:
+            it.send
+              QICLOSE id Duration.ZERO
+      finally:
+        cellular_.sockets_.remove id
 
   mtu -> int:
     // From spec, +QISEND only allows sending 1460 bytes at a time.
@@ -298,6 +296,8 @@ Base driver for Quectel Cellular devices, communicating over CAT-NB1 and/or CAT-
 abstract class QuectelCellular extends CellularBase implements Gnss:
   resolve_/monitor.Latch? := null
   gnss-users_ := 0
+  /** Whether the network deactivated the PDP context. */
+  is-context-lost_ := false
 
   /**
   Called when the driver should reset.
@@ -344,10 +344,10 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
         sockets_.get it[1]
           --if-present=: it.closed_
       else if it[0] == "pdpdeact":
-        sockets_.get it[1]
-          --if-present=:
-            it.pdp-deact_
-            it.closed_
+        // The argument is the ID of the context. All sockets use it.
+        if it[1] == cid_:
+          is-context-lost_ = true
+          sockets_.values.do: it.closed_
 
   static configure-at_ uart/uart.Port logger/log.Logger -> at.Session:
     session := at.Session uart.in uart.out
@@ -403,6 +403,21 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
     finally:
       at-session_.close
       uart_.close
+
+  /**
+  Activates the PDP context again if the network deactivated it.
+
+  The modem requires that the context is explicitly deactivated first, which
+    also releases all its sockets.
+  */
+  restore-context_ -> none:
+    if not is-context-lost_: return
+    at_.do: | session/at.Session |
+      // Another task might have restored the context in the meantime.
+      if not is-context-lost_: return
+      session.send (QIDEACT cid_)
+      session.send (QIACT cid_)
+      is-context-lost_ = false
 
   iccid:
     r := at_.do: it.action "+QCCID"
@@ -601,6 +616,7 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     // The DNS resolution is async, so we have to serialize
     // the requests and take them one by one.
     resolve-mutex_.do:
+      cellular_.restore-context_
       cellular_.resolve_ = monitor.Latch
       try:
         cellular_.at_.do:
@@ -616,6 +632,7 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     return udp-open --port=null
 
   udp-open --port/int? -> udp.Socket:
+    cellular_.restore-context_
     id := socket-id_
     if not port or port == 0:
       // Best effort for rolling a free port.
@@ -630,6 +647,7 @@ class Interface_ extends CloseableNetwork implements net.Interface:
         net.SocketAddress ips[0] port
 
   tcp-connect address/net.SocketAddress -> tcp.Socket:
+    cellular_.restore-context_
     id := socket-id_
     socket := TcpSocket cellular_ id address
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
