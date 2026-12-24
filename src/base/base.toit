@@ -39,6 +39,13 @@ abstract class CellularBase implements Cellular:
 
   is-lte-connection_ := false
 
+  /**
+  The number of consecutive pings without answer, after which the modem is
+    considered dead. Each of them takes at least two seconds.
+  */
+  static MAX-UNANSWERED-PINGS_ ::= 10
+  unanswered-pings_/int := 0
+
   constructor
       .uart_
       .at-session_
@@ -212,7 +219,22 @@ abstract class CellularBase implements Cellular:
           return block.call
       // Ping every second
       if session: session.action "" --no-check
-      else: at_.do: it.action "" --no-check
+      else: at_.do: ping_ it
+
+  /**
+  Checks that the modem is still alive.
+
+  Without this check, nobody would find out that the modem crashed or lost its
+    power, as it can't report any more that the sockets are closed.
+  */
+  ping_ session/at.Session -> none:
+    if session.action "" --no-check:
+      unanswered-pings_ = 0
+      return
+    unanswered-pings_++
+    if unanswered-pings_ < MAX-UNANSWERED-PINGS_: return
+    logger.warn "modem doesn't answer any more"
+    session.close
 
   connect_ session/at.Session --operator/Operator? --psm/bool -> none:
     failed-to-connect = true
