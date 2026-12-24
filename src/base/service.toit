@@ -37,10 +37,13 @@ pin config/Map key/string -> gpio.Pin?:
     throw "illegal pin configuration: $key == $value"
 
   pin := gpio.Pin value[0]
-  mode := value[1]
-  if mode != cellular.CONFIG-ACTIVE-HIGH: pin = gpio.InvertedPin pin
-  pin.configure --output --open-drain=(mode == cellular.CONFIG-OPEN-DRAIN)
-  pin.set 0  // Drive to in-active.
+  try:
+    mode := value[1]
+    if mode != cellular.CONFIG-ACTIVE-HIGH: pin = gpio.InvertedPin pin
+    pin.configure --output --open-drain=(mode == cellular.CONFIG-OPEN-DRAIN)
+    pin.set 0  // Drive to in-active.
+  finally: | is-exception _ |
+    if is-exception: pin.close
   return pin
 
 /**
@@ -246,18 +249,19 @@ abstract class CellularServiceProvider extends ProxyingNetworkServiceProvider:
     cts_ = uart-pin config_ cellular.CONFIG-UART-CTS
     rts_ = uart-pin config_ cellular.CONFIG-UART-RTS
 
-    power-pin_ = pin config_ cellular.CONFIG-POWER
-    reset-pin_ = pin config_ cellular.CONFIG-RESET
-
-    port := uart.Port
-        --baud-rate=Cellular.DEFAULT-BAUD-RATE
-        --high-priority=uart-high-priority
-        --tx=tx_
-        --rx=rx_
-        --cts=cts_
-        --rts=rts_
-
+    port/uart.Port? := null
     try:
+      power-pin_ = pin config_ cellular.CONFIG-POWER
+      reset-pin_ = pin config_ cellular.CONFIG-RESET
+
+      port = uart.Port
+          --baud-rate=Cellular.DEFAULT-BAUD-RATE
+          --high-priority=uart-high-priority
+          --tx=tx_
+          --rx=rx_
+          --cts=cts_
+          --rts=rts_
+
       driver := create-driver
           --logger=logger
           --port=port
@@ -285,7 +289,7 @@ abstract class CellularServiceProvider extends ProxyingNetworkServiceProvider:
         // Close the UART before closing the pins. This is typically
         // taken care of by a call to driver.close, but in this case
         // we failed to produce a working driver instance.
-        port.close
+        if port: port.close
         close-pins_
 
   close-driver driver/Cellular --error/any=null -> none:
