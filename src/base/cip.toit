@@ -106,7 +106,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         peer-address.ip.stringify,
         "$peer-address.port",
       ]
-    cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+    state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+    if state & CONNECTED-STATE_ == 0: throw "CONNECT_FAILED"
 
   read -> ByteArray?:
     return in.read
@@ -194,7 +195,6 @@ class UdpSocket extends Socket_ implements udp.Socket:
   connect address/net.SocketAddress:
     remote-address_ = address
     if not connected_:
-      connected_ = true
       socket-call: | session/at.Session |
         session.set "+CIPSTART" --timeout=TIMEOUT-CIPSTART [
           get-id_,
@@ -202,7 +202,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
           address.ip.stringify,
           "$address.port",
         ]
-      cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+      state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+      if state & CONNECTED-STATE_ == 0: throw "CONNECT_FAILED"
+      connected_ = true
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
     if not remote-address_: throw "NOT_CONNECTED"
@@ -491,7 +493,7 @@ class CipInterface_ extends CloseableNetwork implements net.Interface:
     id := socket-id_
     socket := TcpSocket cellular_ id address
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
-    socket.connect_
+    connect-or-close socket: socket.connect_
     return socket
 
   tcp-listen port/int -> tcp.ServerSocket:
