@@ -321,14 +321,12 @@ abstract class UBloxCellular extends CellularBase:
         --if-present=: | socket |
           if args[1] == 0:
             // Success.
-            if socket.error_ == 0:
-              socket.state_.set-state CONNECTED-STATE_
-            else:
-              // The connection was aborted.
-              socket.close
+            socket.state_.set-state CONNECTED-STATE_
           else:
+            // Only wake up the task that waits for the connection. It closes the
+            // socket, which also releases it in the modem.
             socket.error_ = args[1]
-            socket.closed_
+            socket.state_.set-state CLOSE-STATE_
 
   static configure-at_ uart/uart.Port logger/log.Logger -> at.Session:
     at := at.Session uart.in uart.out
@@ -672,9 +670,11 @@ class Interface_ extends CloseableNetwork implements net.Interface:
 
     if not cellular_.async-socket-connect: socket.state_.set-state CONNECTED-STATE_
 
-    // The chip only supports one connecting socket at a time.
-    tcp-connect-mutex_.do:
-      catch --unwind=(: socket.error_ = 1; true): socket.connect_
+    // The chip only supports one connecting socket at a time. Close a socket that
+    // couldn't connect before another one may start.
+    connect-or-close socket:
+      tcp-connect-mutex_.do:
+        connect-or-close socket: socket.connect_
 
     return socket
 
