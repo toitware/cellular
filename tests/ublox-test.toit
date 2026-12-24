@@ -14,6 +14,7 @@ ADDRESS ::= net.SocketAddress (net.IpAddress.parse "10.0.0.1") 80
 
 main:
   test-refused-connects
+  test-refused-async-connects
   test-one-connect-at-a-time
 
 test-refused-connects:
@@ -43,6 +44,49 @@ test-refused-connects:
       expect open-ids.is-empty
     is-refusing = false
     socket := network.tcp-connect ADDRESS
+    expect-equals 1 open-ids.size
+    socket.close
+    expect open-ids.is-empty
+  finally:
+    driver.at-session_.close
+    modem.close
+
+/** The modem accepts the command, and reports the error later. */
+test-refused-async-connects:
+  error := 111  // Connection refused.
+  open-ids := {}
+  modem/FakeModem? := null
+  modem = FakeModem:: | command/string |
+    if command.starts-with "AT+USOCR":
+      id := 0
+      while open-ids.contains id: id++
+      if id > 6:
+        "ERROR"
+      else:
+        open-ids.add id
+        "+USOCR: $id\r\n\r\nOK"
+    else if command.starts-with "AT+USOCO":
+      id := int.parse command["AT+USOCO=".size .. command.index-of ","]
+      modem.send "+UUSOCO: $id,$error" --delay=(Duration --ms=20)
+      "OK"
+    else if command.starts-with "AT+USOCL":
+      parts := command["AT+USOCL=".size ..].split ","
+      open-ids.remove (int.parse parts[0])
+      "OK"
+    else: "OK"
+  driver := SaraR4 modem (log.default.with-level log.INFO-LEVEL)
+      --uart-baud-rates=[115_200]
+      --is-always-online
+  try:
+    network := driver.network-interface
+    // The modem has seven sockets.
+    10.repeat:
+      expect-throw "CONNECT_FAILED: 111":
+        with-timeout --ms=5_000: network.tcp-connect ADDRESS
+      expect open-ids.is-empty
+      expect driver.sockets_.is-empty
+    error = 0
+    socket := with-timeout --ms=5_000: network.tcp-connect ADDRESS
     expect-equals 1 open-ids.size
     socket.close
     expect open-ids.is-empty
