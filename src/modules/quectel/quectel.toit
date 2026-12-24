@@ -151,7 +151,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
       if state & CLOSE-STATE_ != 0:
         return null
       else if state & READ-STATE_ != 0:
-        r := socket-call: it.set "+QIRD" --timeout=TIMEOUT-QIRD [get-id_, 1500]
+        r := socket-call: it.send --atomic
+            at.Command.set "+QIRD" --timeout=TIMEOUT-QIRD --parameters=[get-id_, 1500]
         out := r.single
         if out[0] > 0: return out[1]
         state_.clear READ-STATE_
@@ -199,7 +200,9 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
 
   // Immediately close the socket and release any resources associated.
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       closed_
       id_ = null
@@ -267,7 +270,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
       if state & CLOSE-STATE_ != 0:
         return null
       else if state & READ-STATE_ != 0:
-        res := socket-call: (it.set "+QIRD" --timeout=TIMEOUT-QIRD [get-id_]).single
+        r := socket-call: it.send --atomic
+            at.Command.set "+QIRD" --timeout=TIMEOUT-QIRD --parameters=[get-id_]
+        res := r.single
         if res[0] > 0:
           return udp.Datagram
             res[3]
@@ -280,7 +285,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
         throw "SOCKET ERROR"
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       cellular_.at_.do:
         if not it.is-closed:
           it.send

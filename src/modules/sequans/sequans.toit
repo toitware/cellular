@@ -140,7 +140,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         socket-call: | session/at.Session |
           r := session.set "+SQNSI" [get-id_]
           if r.single[3] > 0:
-            r = session.set "+SQNSRECV" [get-id_, 1500]
+            r = session.send --atomic
+                at.Command.set "+SQNSRECV" --parameters=[get-id_, 1500]
             out := r.single
             return out[1]
         state_.clear READ-STATE_
@@ -196,7 +197,9 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
 
   // Immediately close the socket and release any resources associated.
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       closed_
       id_ = null
@@ -254,7 +257,8 @@ class UdpSocket extends Socket_ implements udp.Socket:
         socket-call: | session/at.Session |
           r := session.set "+SQNSI" [get-id_]
           if r.single[3] > 0:
-            r = session.set "+SQNSRECV" [get-id_, 1500]
+            r = session.send --atomic
+                at.Command.set "+SQNSRECV" --parameters=[get-id_, 1500]
             out := r.single
             return udp.Datagram
               out[1]
@@ -264,7 +268,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
         throw "SOCKET ERROR"
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       id_ = null
       closed_

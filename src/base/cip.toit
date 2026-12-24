@@ -119,7 +119,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         return null
       else if state & READ-STATE_ != 0:
         r := socket-call: | session/at.Session |
-          session.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET [2, get-id_, MAX-SIZE_]
+          session.send --atomic
+              at.Command.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET --parameters=[2, get-id_, MAX-SIZE_]
         data-response := null
         r.responses.do: | resp |
           if resp[0] == 1:
@@ -165,7 +166,9 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
     // Do nothing.
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       closed_
       id_ = null
@@ -234,7 +237,8 @@ class UdpSocket extends Socket_ implements udp.Socket:
         return null
       else if state & READ-STATE_ != 0:
         r := socket-call: | session/at.Session |
-          session.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET [2, get-id_, 1460]
+          session.send --atomic
+              at.Command.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET --parameters=[2, get-id_, 1460]
         data-response := null
         r.responses.do: | resp |
           if resp[0] == 1:
@@ -255,7 +259,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
         throw "SOCKET ERROR"
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       id_ = null
       try:
