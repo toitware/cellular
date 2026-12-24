@@ -284,7 +284,6 @@ class UdpSocket extends Socket_ implements udp.Socket:
 Shared base for SIMCom-style multi-IP cellular modules.
 */
 abstract class CipCellular extends CellularBase:
-  resolve_/monitor.Latch? := null
   apn_/string := ""
 
   /**
@@ -316,9 +315,9 @@ abstract class CipCellular extends CellularBase:
 
     at-session.register-urc "+CDNSGIP":: | args |
       if args[0] == 1 and args.size >= 3:
-        if resolve_: resolve_.set args[2]
+        set-lookup-result_ args[2]
       else:
-        if resolve_: resolve_.set --exception "DNS resolution failed: $args"
+        set-lookup-result_ --exception "DNS resolution failed: $args"
 
     // "<n>, CONNECT OK" etc. arrive without a "+" prefix, so handle them
     // via the unhandled-line callback.
@@ -470,15 +469,9 @@ class CipInterface_ extends CloseableNetwork implements net.Interface:
     // DNS is async: AT+CDNSGIP returns OK immediately, then a +CDNSGIP URC
     // delivers the result.
     resolve-mutex_.do:
-      cellular_.resolve_ = monitor.Latch
-      try:
-        cellular_.at_.do: | session/at.Session |
-          session.set "+CDNSGIP" --timeout=(Duration --s=10) [host]
-        cellular_.wait-for-urc_:
-          result := cellular_.resolve_.get
-          return [net.IpAddress.parse result]
-      finally:
-        cellular_.resolve_ = null
+      result := cellular_.lookup_
+          at.Command.set "+CDNSGIP" --timeout=(Duration --s=10) --parameters=[host]
+      return [net.IpAddress.parse result]
     unreachable
 
   udp-open -> udp.Socket:

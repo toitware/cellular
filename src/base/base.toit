@@ -38,6 +38,9 @@ Major things that are not implemented in the base is:
   * TCP/UDP/IP stack.
 */
 abstract class CellularBase implements Cellular:
+  /** The time a modem needs at most to look up the address of a host. */
+  static LOOKUP-TIMEOUT_ ::= Duration --s=60
+
   sockets_/Map ::= {:}
   logger/log.Logger
   at-session_/at.Session
@@ -55,6 +58,11 @@ abstract class CellularBase implements Cellular:
   use-psm/bool := true
 
   is-lte-connection_ := false
+
+  /** The latch for the lookup that hasn't received a result yet, if any. */
+  lookup-result_/monitor.Latch? := null
+  /** The time until which a result for $lookup-result_ can arrive. */
+  lookup-deadline_/int := 0
 
   constructor
       .uart_
@@ -221,6 +229,41 @@ abstract class CellularBase implements Cellular:
         r := session.read "+CPIN"
         return
       sleep --ms=250
+
+  /**
+  Sends the $command that looks up the address of a host, and waits for the
+    address.
+
+  The drivers must call $set-lookup-result_ when the modem reports the result.
+
+  The modem accepts the command immediately, and reports the result later without
+    a hint to which command it belongs. If a lookup was interrupted, then this
+    function first waits for its result, so that the caller doesn't get the
+    address of another host.
+
+  Must not be called by multiple tasks at the same time.
+  */
+  lookup_ command/at.Command -> string:
+    wait-for-urc_:
+      while lookup-result_ and Time.monotonic-us < lookup-deadline_: sleep --ms=50
+    result := monitor.Latch
+    at_.do: | session/at.Session |
+      is-sent := false
+      // The result can arrive together with the response to the command.
+      lookup-result_ = result
+      try:
+        session.send command --atomic
+        is-sent = true
+      finally:
+        if not is-sent: lookup-result_ = null
+      lookup-deadline_ = Time.monotonic-us + LOOKUP-TIMEOUT_.in-us
+    return wait-for-urc_: result.get
+
+  set-lookup-result_ value/string --exception/bool=false -> none:
+    result := lookup-result_
+    if not result: return
+    lookup-result_ = null
+    result.set value --exception=exception
 
   wait-for-urc_ --session/at.Session?=null [block]:
     while true:

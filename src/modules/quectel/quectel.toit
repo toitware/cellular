@@ -308,7 +308,6 @@ class UdpSocket extends Socket_ implements udp.Socket:
 Base driver for Quectel Cellular devices, communicating over CAT-NB1 and/or CAT-M1.
 */
 abstract class QuectelCellular extends CellularBase implements Gnss:
-  resolve_/monitor.Latch? := null
   gnss-users_ := 0
 
   /**
@@ -342,9 +341,9 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
     at-session.register-urc "+QIURC"::
       if it[0] == "dnsgip":
         if it[1] is int and it[1] != 0:
-          if resolve_: resolve_.set --exception "RESOLVE FAILED: $it[1]"
+          set-lookup-result_ --exception "RESOLVE FAILED: $it[1]"
         else if it[1] is string:
-          if resolve_: resolve_.set it[1]
+          set-lookup-result_ it[1]
       else if it[0] == "recv":
         sockets_.get it[1]
           --if-present=: it.state_.set-state READ-STATE_
@@ -609,15 +608,8 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     // The DNS resolution is async, so we have to serialize
     // the requests and take them one by one.
     resolve-mutex_.do:
-      cellular_.resolve_ = monitor.Latch
-      try:
-        cellular_.at_.do:
-          it.send (QIDNSGIP.async host)
-        cellular_.wait-for-urc_:
-          result := cellular_.resolve_.get
-          return [net.IpAddress.parse result]
-      finally:
-        cellular_.resolve_ = null
+      result := cellular_.lookup_ (QIDNSGIP.async host)
+      return [net.IpAddress.parse result]
     unreachable
 
   udp-open -> udp.Socket:
@@ -665,7 +657,8 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     // TODO(kasper): Implement this?
 
 class QIDNSGIP extends at.Command:
-  static TIMEOUT ::= Duration --s=70
+  // The modem only accepts the request. It reports the result separately.
+  static TIMEOUT ::= Duration --s=10
 
   constructor.async host/string:
     super.set "+QIDNSGIP" --parameters=[1, host] --timeout=TIMEOUT

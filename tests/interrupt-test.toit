@@ -26,6 +26,12 @@ ADDRESS ::= net.SocketAddress (net.IpAddress.parse "10.0.0.1") 80
 LOGGER ::= log.default.with-level log.ERROR-LEVEL
 
 main:
+  // The u-blox modems respond to the command itself with the address.
+  [Bg96Modem, Air780eModem].do: | server/ModemServer |
+    server.with-network: | network/net.Interface modem/FakeModem |
+      test-lookup network server
+      test-refused-lookup network server
+
   [Bg96Modem, Air780eModem, SaraR5Modem].do: | server/ModemServer |
     server.with-network: | network/net.Interface modem/FakeModem |
       test-tcp-read network server
@@ -69,15 +75,25 @@ abstract class ModemServer:
   // The data that the modem has received for the only open socket.
   received/Deque := Deque
   has-shut-down/bool := false
+  is-refusing-lookups/bool := false
 
   /** Handles the $command. Returns null if the answer comes later. */
   abstract answer_ command/string -> string?
   abstract create-driver_ modem/FakeModem -> any
+  /** Tells the driver the $address of the $host. */
+  abstract notify-lookup_ host/string address/string -> none
   /** Tells the driver that there is data. */
   abstract notify_ id/int -> none
 
   on-command_ command/string -> string?:
     if command.contains "POWD" or command.contains "PWROFF": has-shut-down = true
+    if command.contains "DNSGIP":
+      if is-refusing-lookups: return "ERROR"
+      host := (command.split "\"")[1]
+      task --background::
+        sleep --ms=100
+        notify-lookup_ host (host == "first" ? "10.0.0.1" : "10.0.0.2")
+      return "OK"
     return answer_ command
 
   with-network [block]:
@@ -106,6 +122,10 @@ class Bg96Modem extends ModemServer:
   create-driver_ modem/FakeModem -> any:
     return BG96 modem LOGGER --baud-rates=null --is-always-online
 
+  notify-lookup_ host/string address/string -> none:
+    modem_.send "+QIURC: \"dnsgip\",0,1,600"
+    modem_.send "+QIURC: \"dnsgip\",\"$address\""
+
   notify_ id/int -> none:
     modem_.send "+QIURC: \"recv\",$id"
 
@@ -130,6 +150,9 @@ class Air780eModem extends ModemServer:
   create-driver_ modem/FakeModem -> any:
     return Air780e modem LOGGER --baud-rates=null
 
+  notify-lookup_ host/string address/string -> none:
+    modem_.send "+CDNSGIP: 1,\"$host\",\"$address\""
+
   notify_ id/int -> none:
     modem_.send "+CIPRXGET: 1,$id"
 
@@ -153,6 +176,9 @@ class Air780eModem extends ModemServer:
 class SaraR5Modem extends ModemServer:
   create-driver_ modem/FakeModem -> any:
     return SaraR5 modem LOGGER --uart-baud-rates=[115_200] --is-always-online
+
+  notify-lookup_ host/string address/string -> none:
+    unreachable
 
   notify_ id/int -> none:
     modem_.send "+UUSORD: $id,1"
@@ -214,6 +240,23 @@ test-udp-receive network/net.Interface server/ModemServer:
   expect-equals "abcdefghi" (collect --count=9: socket.read)
   socket.close
   expect server.open-ids.is-empty
+
+/** Tests that the result of an interrupted lookup isn't used for another host. */
+test-lookup network/net.Interface server/ModemServer:
+  for ms := 1; ms < 200; ms += 11:
+    catch --unwind=(: it != DEADLINE-EXCEEDED-ERROR):
+      with-timeout --ms=ms:
+        expect-equals "10.0.0.1" (network.resolve "first").first.stringify
+    with-timeout --ms=2_000:
+      expect-equals "10.0.0.2" (network.resolve "second").first.stringify
+
+/** Tests that a lookup doesn't wait for the result of one that the modem refused. */
+test-refused-lookup network/net.Interface server/ModemServer:
+  server.is-refusing-lookups = true
+  expect-throw "ERROR []": with-timeout --ms=2_000: network.resolve "first"
+  server.is-refusing-lookups = false
+  with-timeout --ms=2_000:
+    expect-equals "10.0.0.2" (network.resolve "second").first.stringify
 
 /** Interrupts writes at different points in time. */
 test-tcp-write network/net.Interface server/ModemServer:
