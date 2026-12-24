@@ -227,7 +227,7 @@ class UdpSocket extends Socket_ implements udp.Socket:
 
   receive -> udp.Datagram?:
     while true:
-      state := state_.wait-for READ-STATE_
+      state := cellular_.wait-for-urc_: state_.wait-for READ-STATE_
       if state & CLOSE-STATE_ != 0:
         return null
       else if state & READ-STATE_ != 0:
