@@ -668,9 +668,11 @@ class Interface_ extends CloseableNetwork implements net.Interface:
 
     if not cellular_.async-socket-connect: socket.state_.set-state CONNECTED-STATE_
 
-    // The chip only supports one connecting socket at a time.
+    // The chip only supports one connecting socket at a time. Close a socket that
+    // couldn't connect before another one may start.
     connect-or-close socket:
-      tcp-connect-mutex_.do: socket.connect_
+      tcp-connect-mutex_.do:
+        connect-or-close socket: socket.connect_
 
     return socket
 
