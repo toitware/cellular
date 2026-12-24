@@ -36,6 +36,7 @@ main:
     server.with-network: | network/net.Interface modem/FakeModem |
       test-tcp-read network server
       test-udp-receive network server
+      test-receive-during-long-command network server
       test-tcp-write network server
       test-slow-uart network server
       test-close network server
@@ -71,10 +72,13 @@ Simulates the socket commands of a modem.
 */
 abstract class ModemServer:
   modem_/SlowModem? := null
+  driver_/any := null
   open-ids/Set := {}
   // The data that the modem has received for the only open socket.
   received/Deque := Deque
   has-shut-down/bool := false
+  /** Is called when the driver asks for received data. */
+  on-receive-command/Lambda? := null
   is-refusing-lookups/bool := false
 
   /** Handles the $command. Returns null if the answer comes later. */
@@ -94,11 +98,14 @@ abstract class ModemServer:
         sleep --ms=100
         notify-lookup_ host (host == "first" ? "10.0.0.1" : "10.0.0.2")
       return "OK"
+    is-receive := ["QIRD", "CIPRXGET=2", "USORF"].any: command.contains it
+    if is-receive and on-receive-command: on-receive-command.call
     return answer_ command
 
   with-network [block]:
     modem_ = SlowModem:: on-command_ it
     driver := create-driver_ modem_
+    driver_ = driver
     try:
       block.call driver.network-interface modem_
     finally:
@@ -238,6 +245,35 @@ test-udp-receive network/net.Interface server/ModemServer:
   server.receive "def"
   server.receive "ghi"
   expect-equals "abcdefghi" (collect --count=9: socket.read)
+  socket.close
+  expect server.open-ids.is-empty
+
+/** A receive doesn't wait for a long command of another task if it is interrupted. */
+test-receive-during-long-command network/net.Interface server/ModemServer:
+  socket := network.udp-open
+  socket.connect ADDRESS
+  server.receive "abc"
+  is-done := monitor.Latch
+  receiver := task::
+    try:
+      socket.read
+    finally:
+      critical-do: is-done.set true
+  // Get in line for the modem when the receiver uses it for the first time. The u-blox
+  // driver needs it several times for one datagram.
+  is-released := monitor.Latch
+  server.on-receive-command = ::
+    server.on-receive-command = null
+    task --background::
+      server.driver_.at_.do: sleep --ms=2_000
+      is-released.set true
+  sleep --ms=200
+  duration := Duration.of:
+    receiver.cancel
+    is-done.get
+  expect duration < (Duration --s=1)
+  is-released.get
+  server.received.clear
   socket.close
   expect server.open-ids.is-empty
 

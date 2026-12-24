@@ -236,13 +236,15 @@ class UdpSocket extends Socket_ implements udp.Socket:
         offset := 0
         ip := null
         port := null
-        // The modem forgets the portions that we have read.
-        critical-do --no-respect-deadline: while offset < size:
-          portion := (cellular_.at_.do: it.set "+USORF" [get-id_, 1024]).single
-          output.replace offset portion[4]
-          offset += portion[1]
-          ip = net.IpAddress.parse portion[2]
-          port = portion[3]
+        cellular_.at_.do: | session/at.Session |
+          // The modem forgets the portions that we have read, so this must finish. The
+          // wait for the lock can still be interrupted, since other commands may take minutes.
+          critical-do --no-respect-deadline: while offset < size:
+            portion := (session.set "+USORF" [get-id_, 1024]).single
+            output.replace offset portion[4]
+            offset += portion[1]
+            ip = net.IpAddress.parse portion[2]
+            port = portion[3]
         return udp.Datagram
           output
           net.SocketAddress
