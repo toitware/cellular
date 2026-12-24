@@ -106,7 +106,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         peer-address.ip.stringify,
         "$peer-address.port",
       ]
-    cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+    state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+    if state & CONNECTED-STATE_ == 0: throw "CONNECT_FAILED"
 
   read -> ByteArray?:
     return in.read
@@ -194,7 +195,6 @@ class UdpSocket extends Socket_ implements udp.Socket:
   connect address/net.SocketAddress:
     remote-address_ = address
     if not connected_:
-      connected_ = true
       socket-call: | session/at.Session |
         session.set "+CIPSTART" --timeout=TIMEOUT-CIPSTART [
           get-id_,
@@ -202,7 +202,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
           address.ip.stringify,
           "$address.port",
         ]
-      cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+      state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+      if state & CONNECTED-STATE_ == 0: throw "CONNECT_FAILED"
+      connected_ = true
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
     if not remote-address_: throw "NOT_CONNECTED"
@@ -285,6 +287,9 @@ abstract class CipCellular extends CellularBase:
   */
   powered-off-cleanly_/bool := false
 
+  /** Whether the network deactivated the PDP context. */
+  is-context-lost_/bool := false
+
   /** Called when the driver should reset. */
   abstract on-reset session/at.Session
 
@@ -311,6 +316,15 @@ abstract class CipCellular extends CellularBase:
         if resolve_: resolve_.set args[2]
       else:
         if resolve_: resolve_.set --exception "DNS resolution failed: $args"
+
+    // The network released the context. This ends all connections, and the modem
+    // doesn't report them individually. The manual of the SIM800 has this message
+    // with and without a colon.
+    at-session.register-urc "+PDP":: | args |
+      if args.is-empty or args.contains "DEACT":
+        logger.warn "data connection lost"
+        is-context-lost_ = true
+        sockets_.values.do: it.closed_
 
     // "<n>, CONNECT OK" etc. arrive without a "+" prefix, so handle them
     // via the unhandled-line callback.
@@ -443,7 +457,19 @@ abstract class CipCellular extends CellularBase:
       session.set "+CSTT" [apn]
     session.action "+CIICR" --timeout=(Duration --s=30)
     result := session.action "+CIFSR" --timeout=(Duration --s=5) --no-check
+    is-context-lost_ = false
     logger.info "data connection up" --tags={"ip": result}
+
+  /**
+  Activates the PDP context again if the network deactivated it.
+
+  The modem refuses new connections until then.
+  */
+  restore-context_ -> none:
+    if not is-context-lost_: return
+    at_.do: | session/at.Session |
+      // Another task might have restored the context in the meantime.
+      if is-context-lost_: on-connected_ session
 
 class CipConstants_ implements Constants:
   RatCatM1 -> int?: return null
@@ -462,6 +488,7 @@ class CipInterface_ extends CloseableNetwork implements net.Interface:
     // DNS is async: AT+CDNSGIP returns OK immediately, then a +CDNSGIP URC
     // delivers the result.
     resolve-mutex_.do:
+      cellular_.restore-context_
       cellular_.resolve_ = monitor.Latch
       try:
         cellular_.at_.do: | session/at.Session |
@@ -477,6 +504,7 @@ class CipInterface_ extends CloseableNetwork implements net.Interface:
     return udp-open --port=null
 
   udp-open --port/int? -> udp.Socket:
+    cellular_.restore-context_
     id := socket-id_
     socket := UdpSocket cellular_ id
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
@@ -488,10 +516,11 @@ class CipInterface_ extends CloseableNetwork implements net.Interface:
         net.SocketAddress ips[0] port
 
   tcp-connect address/net.SocketAddress -> tcp.Socket:
+    cellular_.restore-context_
     id := socket-id_
     socket := TcpSocket cellular_ id address
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
-    socket.connect_
+    connect-or-close socket: socket.connect_
     return socket
 
   tcp-listen port/int -> tcp.ServerSocket:

@@ -69,6 +69,11 @@ class Sim800l extends SimcomCellular:
     return "cellular:sim800l"
 
   on-connected_ session/at.Session:
+    // AT Command Manual V1.09, Section 8.2.7 (CIPSHUT):
+    // Deactivates GPRS PDP context. Resets state to IP INITIAL.
+    // The modem might not be in that state if the program was restarted, or if the
+    // network deactivated the context.
+    session.action "+CIPSHUT"
     // AT Command Manual V1.09, Section 8.2.1 (CIPMUX):
     // AT+CIPMUX=1 enables multi-IP connection (up to 6 connections, IDs 0-5).
     // Must be set when state is IP INITIAL (before CIPSTART).
@@ -79,9 +84,6 @@ class Sim800l extends SimcomCellular:
     // pushing raw data to the serial port. This avoids mixing binary
     // data with AT command responses.
     session.set "+CIPRXGET" [1]
-    // AT Command Manual V1.09, Section 8.2.7 (CIPSHUT):
-    // Deactivates GPRS PDP context. Resets state to IP INITIAL.
-    session.action "+CIPSHUT"
     // AT Command Manual V1.09, Section 8.2.9 (CSTT):
     // AT+CSTT=<apn> starts task and sets APN. Valid only at IP INITIAL state.
     // After this command, state changes to IP START.
@@ -94,6 +96,7 @@ class Sim800l extends SimcomCellular:
     // Gets local IP address. Response is just "<IP address>" without "OK".
     // Only works after PDP context is activated (state IP GPRSACT or later).
     result := session.action "+CIFSR" --timeout=(Duration --s=5) --no-check
+    is-context-lost_ = false
     logger.info "GPRS connected" --tags={"ip": result}
 
   on-reset session/at.Session:
