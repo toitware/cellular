@@ -115,6 +115,18 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
   constructor cellular id .peer-address:
     super cellular id
 
+  local-address -> net.SocketAddress:
+    return net.SocketAddress
+      net.IpAddress.parse "127.0.0.1"
+      0
+
+  /**
+  Opens the connection and waits for the result.
+
+  Must be called after the socket is registered in the socket map, as the
+    modem can report the result immediately after it accepted the command.
+  */
+  connect_:
     socket-call:
       it.set "+QIOPEN" --timeout=TIMEOUT-QIOPEN [
         cellular_.cid_,
@@ -123,13 +135,6 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         peer-address.ip.stringify,
         peer-address.port
       ]
-
-  local-address -> net.SocketAddress:
-    return net.SocketAddress
-      net.IpAddress.parse "127.0.0.1"
-      0
-
-  connect_:
     state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
     if state & CONNECTED-STATE_ != 0: return
     throw "CONNECT_FAILED: $error_"
@@ -146,7 +151,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
       if state & CLOSE-STATE_ != 0:
         return null
       else if state & READ-STATE_ != 0:
-        r := socket-call: it.set "+QIRD" --timeout=TIMEOUT-QIRD [get-id_, 1500]
+        r := socket-call: it.send --atomic
+            at.Command.set "+QIRD" --timeout=TIMEOUT-QIRD --parameters=[get-id_, 1500]
         out := r.single
         if out[0] > 0: return out[1]
         state_.clear READ-STATE_
@@ -194,7 +200,9 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
 
   // Immediately close the socket and release any resources associated.
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       closed_
       id_ = null
@@ -262,7 +270,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
       if state & CLOSE-STATE_ != 0:
         return null
       else if state & READ-STATE_ != 0:
-        res := socket-call: (it.set "+QIRD" --timeout=TIMEOUT-QIRD [get-id_]).single
+        r := socket-call: it.send --atomic
+            at.Command.set "+QIRD" --timeout=TIMEOUT-QIRD --parameters=[get-id_]
+        res := r.single
         if res[0] > 0:
           return udp.Datagram
             res[3]
@@ -275,7 +285,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
         throw "SOCKET ERROR"
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       cellular_.at_.do:
         if not it.is-closed:
           it.send
@@ -296,7 +308,6 @@ class UdpSocket extends Socket_ implements udp.Socket:
 Base driver for Quectel Cellular devices, communicating over CAT-NB1 and/or CAT-M1.
 */
 abstract class QuectelCellular extends CellularBase implements Gnss:
-  resolve_/monitor.Latch? := null
   gnss-users_ := 0
 
   /**
@@ -322,11 +333,7 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
         --if-present=: | socket |
           if args[1] == 0:
             // Success.
-            if socket.error_ == 0:
-              socket.state_.set-state CONNECTED-STATE_
-            else:
-              // The connection was aborted.
-              socket.close
+            socket.state_.set-state CONNECTED-STATE_
           else:
             socket.error_ = args[1]
             socket.closed_
@@ -334,9 +341,9 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
     at-session.register-urc "+QIURC"::
       if it[0] == "dnsgip":
         if it[1] is int and it[1] != 0:
-          if resolve_: resolve_.set --exception "RESOLVE FAILED: $it[1]"
+          set-lookup-result_ --exception "RESOLVE FAILED: $it[1]"
         else if it[1] is string:
-          if resolve_: resolve_.set it[1]
+          set-lookup-result_ it[1]
       else if it[0] == "recv":
         sockets_.get it[1]
           --if-present=: it.state_.set-state READ-STATE_
@@ -601,15 +608,8 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     // The DNS resolution is async, so we have to serialize
     // the requests and take them one by one.
     resolve-mutex_.do:
-      cellular_.resolve_ = monitor.Latch
-      try:
-        cellular_.at_.do:
-          it.send (QIDNSGIP.async host)
-        cellular_.wait-for-urc_:
-          result := cellular_.resolve_.get
-          return [net.IpAddress.parse result]
-      finally:
-        cellular_.resolve_ = null
+      result := cellular_.lookup_ (QIDNSGIP.async host)
+      return [net.IpAddress.parse result]
     unreachable
 
   udp-open -> udp.Socket:
@@ -634,8 +634,7 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     socket := TcpSocket cellular_ id address
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
 
-    catch --unwind=(: socket.error_ = 1; true): socket.connect_
-
+    connect-or-close socket: socket.connect_
     return socket
 
   tcp-listen port/int -> tcp.ServerSocket:
@@ -658,7 +657,8 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     // TODO(kasper): Implement this?
 
 class QIDNSGIP extends at.Command:
-  static TIMEOUT ::= Duration --s=70
+  // The modem only accepts the request. It reports the result separately.
+  static TIMEOUT ::= Duration --s=10
 
   constructor.async host/string:
     super.set "+QIDNSGIP" --parameters=[1, host] --timeout=TIMEOUT

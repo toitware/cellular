@@ -107,7 +107,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
       if state & CLOSE-STATE_ != 0:
         return null
       else if state & READ-STATE_ != 0:
-        r := cellular_.at_.do: it.set "+USORD" [get-id_, 1024]
+        r := cellular_.at_.do: it.send --atomic
+            at.Command.set "+USORD" --parameters=[get-id_, 1024]
         out := r.single
         if out[1] > 0: return out[2]
         state_.clear READ-STATE_
@@ -138,7 +139,9 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
 
     cellular_.at_.do: | session/at.Session |
       try:
-        session.set "+USOWR" [get-id_, data.byte-size] --data=data
+        // Don't treat a canceled task or a timeout of the caller like a failure.
+        critical-do --no-respect-deadline:
+          session.set "+USOWR" [get-id_, data.byte-size] --data=data
       finally: | is-exception _ |
         // If we get an exception while writing, we risk leaving the
         // modem in an awful state. Close the session to force us to
@@ -168,7 +171,9 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
 
   // Immediately close the socket and release any resources associated.
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       closed_
       // Allow the close command to fail. If the socket has already been closed
@@ -231,12 +236,15 @@ class UdpSocket extends Socket_ implements udp.Socket:
         offset := 0
         ip := null
         port := null
-        while offset < size:
-          portion := (cellular_.at_.do: it.set "+USORF" [get-id_, 1024]).single
-          output.replace offset portion[4]
-          offset += portion[1]
-          ip = net.IpAddress.parse portion[2]
-          port = portion[3]
+        cellular_.at_.do: | session/at.Session |
+          // The modem forgets the portions that we have read, so this must finish. The
+          // wait for the lock can still be interrupted, since other commands may take minutes.
+          critical-do --no-respect-deadline: while offset < size:
+            portion := (session.set "+USORF" [get-id_, 1024]).single
+            output.replace offset portion[4]
+            offset += portion[1]
+            ip = net.IpAddress.parse portion[2]
+            port = portion[3]
         return udp.Datagram
           output
           net.SocketAddress
@@ -246,7 +254,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
         throw "SOCKET ERROR"
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       closed_
       cellular_.at_.do:
@@ -321,11 +331,7 @@ abstract class UBloxCellular extends CellularBase:
         --if-present=: | socket |
           if args[1] == 0:
             // Success.
-            if socket.error_ == 0:
-              socket.state_.set-state CONNECTED-STATE_
-            else:
-              // The connection was aborted.
-              socket.close
+            socket.state_.set-state CONNECTED-STATE_
           else:
             socket.error_ = args[1]
             socket.closed_
@@ -673,8 +679,8 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     if not cellular_.async-socket-connect: socket.state_.set-state CONNECTED-STATE_
 
     // The chip only supports one connecting socket at a time.
-    tcp-connect-mutex_.do:
-      catch --unwind=(: socket.error_ = 1; true): socket.connect_
+    connect-or-close socket:
+      tcp-connect-mutex_.do: socket.connect_
 
     return socket
 

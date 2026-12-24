@@ -299,10 +299,17 @@ class Session:
   Executes the $command on the Session. If the $send call is aborted (e.g. timeout), the Session
     will delay the next action until a response is received or the $Command.timeout is expired.
 
+  If $atomic is true, then the call can't be interrupted by a cancellation or a
+    $with-timeout of the caller once the command is sent. It still ends after the
+    $Command.timeout. This is necessary for commands whose response is lost for
+    good if nobody waits for it, like the ones that take received data out of the
+    modem.
+
   Only one command can be executed at the time. Use the $Locker in a multi-task environment.
   */
-  send command/Command -> Result:
+  send command/Command --atomic/bool=false -> Result:
     return send_ command
+      --atomic=atomic
       --on-timeout=: throw COMMAND-TIMEOUT-ERROR
       --on-error=: | exception result | throw (exception ? exception : "$result")
 
@@ -312,7 +319,7 @@ class Session:
   send-non-check command/Command -> Result?:
     return send_ command --on-timeout=(: return null) --on-error=(: return null)
 
-  send_ command/Command [--on-timeout] [--on-error] -> Result:
+  send_ command/Command --atomic/bool=false [--on-timeout] [--on-error] -> Result:
     while true:
       if error_: throw error_
 
@@ -333,21 +340,29 @@ class Session:
     command-deadline_ = now + command.timeout.in-us
     responses_ = []
 
-    Task_.current.with-deadline_ command-deadline_:
-      try:
-        write-command_ command
-      finally: | is-exception exception |
-        // Abort stream if write failed (especially timeout), as this will leave
-        // the session in an undefined state.
-        if is-exception: abort_ exception.value
+    // Don't let the caller's deadline or a cancellation cut off the command. It
+    // would abort the session, and with it all connections of the modem.
+    critical-do --no-respect-deadline:
+      Task_.current.with-deadline_ command-deadline_:
+        try:
+          write-command_ command
+        finally: | is-exception exception |
+          // Abort stream if write failed (especially timeout), as this will leave
+          // the session in an undefined state.
+          if is-exception: abort_ exception.value
 
-    if result := processor_.wait-for-result command-deadline_:
+    if result := wait-for-result_ --atomic=atomic:
       if not is-ok-termination_ result.code.to-byte-array:
         exception := result.exception
         on-error.call exception result
       return result
 
     return on-timeout.call
+
+  wait-for-result_ --atomic/bool -> Result?:
+    if not atomic: return processor_.wait-for-result command-deadline_
+    critical-do --no-respect-deadline: return processor_.wait-for-result command-deadline_
+    unreachable
 
   abort_ error:
     if not error_:

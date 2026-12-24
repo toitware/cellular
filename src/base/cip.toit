@@ -106,7 +106,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         peer-address.ip.stringify,
         "$peer-address.port",
       ]
-    cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+    state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+    if state & CONNECTED-STATE_ == 0: throw "CONNECT_FAILED"
 
   read -> ByteArray?:
     return in.read
@@ -118,7 +119,8 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         return null
       else if state & READ-STATE_ != 0:
         r := socket-call: | session/at.Session |
-          session.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET [2, get-id_, MAX-SIZE_]
+          session.send --atomic
+              at.Command.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET --parameters=[2, get-id_, MAX-SIZE_]
         data-response := null
         r.responses.do: | resp |
           if resp[0] == 1:
@@ -164,7 +166,9 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
     // Do nothing.
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       closed_
       id_ = null
@@ -194,7 +198,6 @@ class UdpSocket extends Socket_ implements udp.Socket:
   connect address/net.SocketAddress:
     remote-address_ = address
     if not connected_:
-      connected_ = true
       socket-call: | session/at.Session |
         session.set "+CIPSTART" --timeout=TIMEOUT-CIPSTART [
           get-id_,
@@ -202,7 +205,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
           address.ip.stringify,
           "$address.port",
         ]
-      cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+      state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
+      if state & CONNECTED-STATE_ == 0: throw "CONNECT_FAILED"
+      connected_ = true
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
     if not remote-address_: throw "NOT_CONNECTED"
@@ -232,7 +237,8 @@ class UdpSocket extends Socket_ implements udp.Socket:
         return null
       else if state & READ-STATE_ != 0:
         r := socket-call: | session/at.Session |
-          session.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET [2, get-id_, 1460]
+          session.send --atomic
+              at.Command.set "+CIPRXGET" --timeout=TIMEOUT-CIPRXGET --parameters=[2, get-id_, 1460]
         data-response := null
         r.responses.do: | resp |
           if resp[0] == 1:
@@ -253,7 +259,9 @@ class UdpSocket extends Socket_ implements udp.Socket:
         throw "SOCKET ERROR"
 
   close:
-    if id_:
+    if not id_: return
+    // The modem only has a few sockets. Release them in interrupted tasks, too.
+    critical-do --no-respect-deadline:
       id := id_
       id_ = null
       try:
@@ -276,7 +284,6 @@ class UdpSocket extends Socket_ implements udp.Socket:
 Shared base for SIMCom-style multi-IP cellular modules.
 */
 abstract class CipCellular extends CellularBase:
-  resolve_/monitor.Latch? := null
   apn_/string := ""
 
   /**
@@ -308,9 +315,9 @@ abstract class CipCellular extends CellularBase:
 
     at-session.register-urc "+CDNSGIP":: | args |
       if args[0] == 1 and args.size >= 3:
-        if resolve_: resolve_.set args[2]
+        set-lookup-result_ args[2]
       else:
-        if resolve_: resolve_.set --exception "DNS resolution failed: $args"
+        set-lookup-result_ --exception "DNS resolution failed: $args"
 
     // "<n>, CONNECT OK" etc. arrive without a "+" prefix, so handle them
     // via the unhandled-line callback.
@@ -462,15 +469,9 @@ class CipInterface_ extends CloseableNetwork implements net.Interface:
     // DNS is async: AT+CDNSGIP returns OK immediately, then a +CDNSGIP URC
     // delivers the result.
     resolve-mutex_.do:
-      cellular_.resolve_ = monitor.Latch
-      try:
-        cellular_.at_.do: | session/at.Session |
-          session.set "+CDNSGIP" --timeout=(Duration --s=10) [host]
-        cellular_.wait-for-urc_:
-          result := cellular_.resolve_.get
-          return [net.IpAddress.parse result]
-      finally:
-        cellular_.resolve_ = null
+      result := cellular_.lookup_
+          at.Command.set "+CDNSGIP" --timeout=(Duration --s=10) --parameters=[host]
+      return [net.IpAddress.parse result]
     unreachable
 
   udp-open -> udp.Socket:
@@ -491,7 +492,7 @@ class CipInterface_ extends CloseableNetwork implements net.Interface:
     id := socket-id_
     socket := TcpSocket cellular_ id address
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
-    socket.connect_
+    connect-or-close socket: socket.connect_
     return socket
 
   tcp-listen port/int -> tcp.ServerSocket:
