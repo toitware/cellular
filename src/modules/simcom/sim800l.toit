@@ -69,6 +69,11 @@ class Sim800l extends SimcomCellular:
     return "cellular:sim800l"
 
   on-connected_ session/at.Session:
+    // AT Command Manual V1.09, Section 8.2.7 (CIPSHUT):
+    // Deactivates GPRS PDP context. Resets state to IP INITIAL.
+    // The modem might not be in that state if the program was restarted, or if the
+    // network deactivated the context.
+    session.action "+CIPSHUT"
     // AT Command Manual V1.09, Section 8.2.1 (CIPMUX):
     // AT+CIPMUX=1 enables multi-IP connection (up to 6 connections, IDs 0-5).
     // Must be set when state is IP INITIAL (before CIPSTART).
@@ -79,9 +84,6 @@ class Sim800l extends SimcomCellular:
     // pushing raw data to the serial port. This avoids mixing binary
     // data with AT command responses.
     session.set "+CIPRXGET" [1]
-    // AT Command Manual V1.09, Section 8.2.7 (CIPSHUT):
-    // Deactivates GPRS PDP context. Resets state to IP INITIAL.
-    session.action "+CIPSHUT"
     // AT Command Manual V1.09, Section 8.2.9 (CSTT):
     // AT+CSTT=<apn> starts task and sets APN. Valid only at IP INITIAL state.
     // After this command, state changes to IP START.
@@ -100,6 +102,16 @@ class Sim800l extends SimcomCellular:
     // AT Command Manual V1.09, Section 3.2.42 (CFUN):
     // AT+CFUN=1,1 sets full functionality and resets the module.
     session.set "+CFUN" [1, 1]
+
+  /**
+  Checks whether the modem is already running before it is turned on.
+
+  The modem keeps running when the program was restarted without closing the
+    network. The PWRKEY pin toggles the power, so a pulse would turn it off.
+  */
+  wait-for-ready_ session/at.Session:
+    if select-baud_ session --count=2: return
+    super session
 
   powered-on_ := false
 
