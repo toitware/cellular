@@ -83,20 +83,19 @@ parse-response line/ByteArray --plain=false -> List:
   while index < size:
     // Trim spaces.
     while line[index] == ' ': index++
-    // TODO(anders): I wonder if this is good enough, could a result be e.g.
-    //    +LALA: "foo,bar","baz"
-    end := line.index-of ',' --from=index
-    if end == -1: end = size
+    end := index-of-unquoted_ line ',' --from=index --to=size
     if end <= index:
       parts.add null
     else if line[index] == '"':
+      // The closing quote is missing if the line was cut off.
+      is-terminated := end > index + 1 and line[end - 1] == '"'
       parts.add
-        line.to-string-non-throwing index + 1 end - 1
+        line.to-string-non-throwing index + 1 (is-terminated ? end - 1 : end)
     else if plain:
       parts.add
         line.to-string-non-throwing index end
     else if line[index] == '(':
-      end = line.index-of ')' --from=index
+      end = index-of-unquoted_ line ')' --from=index --to=size
       parts.add
         parse-response line[index + 1..end]
       // Monarch has a non-comma-separated tuple list.
@@ -105,9 +104,11 @@ parse-response line/ByteArray --plain=false -> List:
         end++
     else:
       if (line.index-of '.' --from=index --to=end) >= 0:
+        // Not everything with a '.' is a number. It could be an IP address.
+        str := line.to-string-non-throwing index end
+        f := float.parse str --if-error=: null
         parts.add
-          float.parse
-            line.to-string index end
+          f ? f : str
       else:
         i := int.parse line[index..end] --radix=10 --if-error=: null
         parts.add
@@ -115,6 +116,19 @@ parse-response line/ByteArray --plain=false -> List:
 
     index = end + 1
   return parts
+
+/**
+Finds the first $char that isn't inside a quoted string.
+
+Returns $to if there is none.
+*/
+index-of-unquoted_ line/ByteArray char/int --from/int --to/int -> int:
+  is-quoted := false
+  for i := from; i < to; i++:
+    c := line[i]
+    if c == '"': is-quoted = not is-quoted
+    else if c == char and not is-quoted: return i
+  return to
 
 /**
 An AT session from a reader and a writer. The session can send AT commands to the
@@ -442,19 +456,19 @@ class Session:
     cmd-end := reader_.index-of ':' --to=line-end
     if cmd-end < 0:
       // If we didn't find a ':' within the line, it's an URC with no param.
-      cmd := reader_.read-string line-end
+      cmd := (reader_.read-bytes line-end).to-string-non-throwing
       dispatch-urc_ cmd []
       return
 
     cmd-bytes := reader_.peek-bytes cmd-end
     if is-terminating_ cmd-bytes:
-      line := reader_.read-string line-end
+      line := (reader_.read-bytes line-end).to-string-non-throwing
       reader_.skip 1  // Skip s3.
       logger_.with-level log.DEBUG-LEVEL: it.debug "<- $line"
       complete-command_ line
       return
 
-    cmd := cmd-bytes.to-string
+    cmd := cmd-bytes.to-string-non-throwing
     cmd-end++
     if (reader_.peek-byte cmd-end) == ' ': cmd-end++
     reader_.skip cmd-end
@@ -480,7 +494,7 @@ class Session:
     logger_.with-level log.DEBUG-LEVEL: it.debug "<- $line.to-string-non-throwing"
     if is-echo_ line: return
     if is-terminating_ line:
-      complete-command_ line.to-string
+      complete-command_ line.to-string-non-throwing
       return
 
     // Check if the callback handles this line (e.g., stray
