@@ -221,9 +221,16 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
 class UdpSocket extends Socket_ implements udp.Socket:
   remote-address_ := null
 
-  constructor cellular/QuectelCellular id/int port/int:
+  constructor cellular/QuectelCellular id/int:
     super cellular id
 
+  /**
+  Opens the socket on the modem.
+
+  Must be called after the socket is registered in the socket map. Otherwise,
+    another task could choose the same ID while this one waits for the modem.
+  */
+  open_ port/int -> none:
     socket-call:
       it.set "+QIOPEN" --timeout=TIMEOUT-QIOPEN [
         cellular_.cid_,
@@ -288,13 +295,16 @@ class UdpSocket extends Socket_ implements udp.Socket:
     if not id_: return
     // The modem only has a few sockets. Release them in interrupted tasks, too.
     critical-do --no-respect-deadline:
-      cellular_.at_.do:
-        if not it.is-closed:
-          it.send
-            QICLOSE id_ Duration.ZERO
+      id := id_
       closed_
-      cellular_.sockets_.remove id_
       id_ = null
+      try:
+        cellular_.at_.do:
+          if not it.is-closed:
+            it.send
+              QICLOSE id Duration.ZERO
+      finally:
+        cellular_.sockets_.remove id
 
   mtu -> int:
     // From spec, +QISEND only allows sending 1460 bytes at a time.
@@ -328,7 +338,7 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
       --uart-baud-rates=uart-baud-rates
       --use-psm=use-psm
 
-    at-session.register-urc "+QIOPEN":: | args |
+    at-session.register-urc "+QIOPEN" --is-never-response:: | args |
       sockets_.get args[0]
         --if-present=: | socket |
           if args[1] == 0:
@@ -620,8 +630,9 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     if not port or port == 0:
       // Best effort for rolling a free port.
       port = FREE-PORT-RANGE + free-port_++ % FREE-PORT-RANGE
-    socket := UdpSocket cellular_ id port
+    socket := UdpSocket cellular_ id
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
+    connect-or-close socket: socket.open_ port
     return socket
 
   tcp-connect host/string port/int -> tcp.Socket:

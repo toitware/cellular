@@ -138,6 +138,7 @@ class Session:
 
   processor_/Processer_ ::= Processer_
   urc-handlers_/Map ::= {:}
+  never-responses_/Set ::= {}  // The names of URCs that are never responses to a command.
   response-parsers_/Map ::= {:}
   ok-termination_/List ::= ["OK".to-byte-array]
   error-termination_/List ::= ["ERROR".to-byte-array]
@@ -205,9 +206,17 @@ class Session:
 
   /**
   Register a URC (Unsolicited Result Code) handler for the command $name.
+
+  A line with this name that arrives while a command with the same name is active
+    is taken for a response to that command. Some commands never have such a
+    response, although there is a URC with their name. For example, the result of
+    a "+QIOPEN" arrives after the command is done, and possibly while another
+    "+QIOPEN" is active. Set $is-never-response for them, so that all these lines
+    are given to the $lambda.
   */
-  register-urc name/string lambda/Lambda:
+  register-urc name/string --is-never-response/bool=false lambda/Lambda:
     urc-handlers_.update name --if-absent=(: lambda): throw "urc already registered: $name"
+    if is-never-response: never-responses_.add name
 
   /**
   Unregister an already registered URC handler for the command $name.
@@ -215,6 +224,7 @@ class Session:
   unregister-urc name/string:
     urc-handlers_.remove name
       --if-absent=: throw "urc not registered: $name"
+    never-responses_.remove name
 
   /**
   Sets a callback for non-URC plain lines.
@@ -484,7 +494,7 @@ class Session:
         logger_.with-level log.DEBUG-LEVEL: it.debug "<- $cmd: $bytes.to-string-non-throwing"
         parse-response bytes
 
-    if command_ and command_.name == cmd:
+    if command_ and command_.name == cmd and not never-responses_.contains cmd:
       responses_.add parsed
     else:
       dispatch-urc_ cmd parsed

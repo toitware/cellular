@@ -88,6 +88,18 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
   constructor cellular id .peer-address:
     super cellular id
 
+  local-address -> net.SocketAddress:
+    return net.SocketAddress
+      net.IpAddress.parse "127.0.0.1"
+      0
+
+  /**
+  Opens the connection and waits for the result.
+
+  Must be called after the socket is registered in the socket map. Otherwise,
+    another task could choose the same ID while this one waits for the modem.
+  */
+  connect_:
     socket-call: | session/at.Session |
       // Configure socket to allow 8s timeout, and use 10s for the overall
       // AT command.
@@ -115,12 +127,6 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         SQNSD.tcp get-id_ peer-address
       if result.code == "OK": state_.set-state CONNECTED-STATE_
 
-  local-address -> net.SocketAddress:
-    return net.SocketAddress
-      net.IpAddress.parse "127.0.0.1"
-      0
-
-  connect_:
     state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
     if state & CONNECTED-STATE_ != 0: return
     throw "CONNECT_FAILED: $error_"
@@ -203,10 +209,12 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
       id := id_
       closed_
       id_ = null
-      cellular_.at_.do:
-        if not it.is-closed:
-          it.set "+SQNSH" [id]
-      cellular_.sockets_.remove id
+      try:
+        cellular_.at_.do:
+          if not it.is-closed:
+            it.set "+SQNSH" [id]
+      finally:
+        cellular_.sockets_.remove id
 
   mtu -> int:
     return 1500
@@ -274,10 +282,12 @@ class UdpSocket extends Socket_ implements udp.Socket:
       id := id_
       id_ = null
       closed_
-      cellular_.at_.do:
-        if not it.is-closed:
-          it.set "+SQNSH" [id]
-      cellular_.sockets_.remove id
+      try:
+        cellular_.at_.do:
+          if not it.is-closed:
+            it.set "+SQNSH" [id]
+      finally:
+        cellular_.sockets_.remove id
 
   mtu -> int:
     return 1500
@@ -314,7 +324,7 @@ abstract class SequansCellular extends CellularBase:
       sockets_.get it[0]
         --if-present=: it.state_.set-state READ-STATE_
 
-    at-session_.register-urc "+SQNSH"::
+    at-session_.register-urc "+SQNSH" --is-never-response::
       sockets_.get it[0]
         --if-present=: it.state_.set-state CLOSE-STATE_
 
@@ -524,8 +534,7 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     socket := TcpSocket cellular_ id address
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
 
-    catch --unwind=(: socket.error_ = 1; true): socket.connect_
-
+    connect-or-close socket: socket.connect_
     return socket
 
   tcp-listen port/int -> tcp.ServerSocket:
