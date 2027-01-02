@@ -115,6 +115,18 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
   constructor cellular id .peer-address:
     super cellular id
 
+  local-address -> net.SocketAddress:
+    return net.SocketAddress
+      net.IpAddress.parse "127.0.0.1"
+      0
+
+  /**
+  Opens the connection and waits for the result.
+
+  Must be called after the socket is registered in the socket map, as the
+    modem can report the result immediately after it accepted the command.
+  */
+  connect_:
     socket-call:
       it.set "+QIOPEN" --timeout=TIMEOUT-QIOPEN [
         cellular_.cid_,
@@ -123,13 +135,6 @@ class TcpSocket extends Socket_ with io.CloseableInMixin io.CloseableOutMixin im
         peer-address.ip.stringify,
         peer-address.port
       ]
-
-  local-address -> net.SocketAddress:
-    return net.SocketAddress
-      net.IpAddress.parse "127.0.0.1"
-      0
-
-  connect_:
     state := cellular_.wait-for-urc_: state_.wait-for CONNECTED-STATE_
     if state & CONNECTED-STATE_ != 0: return
     throw "CONNECT_FAILED: $error_"
@@ -322,11 +327,7 @@ abstract class QuectelCellular extends CellularBase implements Gnss:
         --if-present=: | socket |
           if args[1] == 0:
             // Success.
-            if socket.error_ == 0:
-              socket.state_.set-state CONNECTED-STATE_
-            else:
-              // The connection was aborted.
-              socket.close
+            socket.state_.set-state CONNECTED-STATE_
           else:
             socket.error_ = args[1]
             socket.closed_
@@ -634,8 +635,7 @@ class Interface_ extends CloseableNetwork implements net.Interface:
     socket := TcpSocket cellular_ id address
     cellular_.sockets_.update id --if-absent=(: socket): throw "socket already exists"
 
-    catch --unwind=(: socket.error_ = 1; true): socket.connect_
-
+    connect-or-close socket: socket.connect_
     return socket
 
   tcp-listen port/int -> tcp.ServerSocket:

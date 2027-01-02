@@ -1,0 +1,6 @@
+sdk: ^2.0.0-alpha.196
+prefixes:
+  cellular: cellular
+packages:
+  cellular:
+    path: ..
