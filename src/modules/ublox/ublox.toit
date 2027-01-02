@@ -323,8 +323,10 @@ abstract class UBloxCellular extends CellularBase:
             // Success.
             socket.state_.set-state CONNECTED-STATE_
           else:
+            // Only wake up the task that waits for the connection. It closes the
+            // socket, which also releases it in the modem.
             socket.error_ = args[1]
-            socket.closed_
+            socket.state_.set-state CLOSE-STATE_
 
   static configure-at_ uart/uart.Port logger/log.Logger -> at.Session:
     at := at.Session uart.in uart.out
