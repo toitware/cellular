@@ -130,6 +130,6 @@ class Sim800l extends SimcomCellular:
     // SIM800L Hardware Design V1.00:
     // Pull RST low for at least 105ms to perform a hard reset.
     critical-do --no-respect-deadline:
-      rst-pin.set 0
-      sleep --ms=150
       rst-pin.set 1
+      sleep --ms=150
+      rst-pin.set 0
