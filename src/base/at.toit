@@ -82,7 +82,8 @@ parse-response line/ByteArray --plain=false -> List:
   while size > 0 and line[size - 1] == ' ': size--
   while index < size:
     // Trim spaces.
-    while line[index] == ' ': index++
+    while index < size and line[index] == ' ': index++
+    if index >= size: break
     end := index-of-unquoted_ line ',' --from=index --to=size
     if end <= index:
       parts.add null

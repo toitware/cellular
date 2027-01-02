@@ -34,6 +34,11 @@ test-parse:
   expect-structural-equals [0, ""] (parse "0,\"")
   expect-structural-equals [0, "ab"] (parse "0,\"ab")
   expect-structural-equals [[0, 1]] (parse "(0,1")
+  expect-structural-equals [0] (parse "0, ")
+  expect-structural-equals [1, 2] (parse "1, 2, ")
+  expect-structural-equals [0] (parse "0,")
+  expect-structural-equals [] (parse "   ")
+  expect-structural-equals [[]] (parse "(")
 
 test-session:
   modem := FakeModem:: "OK"
