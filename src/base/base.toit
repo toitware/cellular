@@ -5,7 +5,6 @@
 import log
 import uart
 import net
-import net.tcp
 import monitor
 
 import .at as at
@@ -15,13 +14,13 @@ import ..state show SignalQuality
 REGISTRATION-DENIED-ERROR ::= "registration denied"
 
 /**
-Calls the $block, which connects the $socket.
+Calls the $block, which opens or connects the TCP or UDP $socket.
 
 Closes the $socket if the $block doesn't complete. Otherwise, neither the
   driver nor the modem would release the socket, since the caller never gets to
   see it. Modems only have a few sockets.
 */
-connect-or-close socket/tcp.Socket [block] -> none:
+connect-or-close socket/any [block] -> none:
   is-connected := false
   try:
     block.call
