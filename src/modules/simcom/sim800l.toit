@@ -104,6 +104,16 @@ class Sim800l extends SimcomCellular:
     // AT+CFUN=1,1 sets full functionality and resets the module.
     session.set "+CFUN" [1, 1]
 
+  /**
+  Checks whether the modem is already running before it is turned on.
+
+  The modem keeps running when the program was restarted without closing the
+    network. The PWRKEY pin toggles the power, so a pulse would turn it off.
+  */
+  wait-for-ready_ session/at.Session:
+    if select-baud_ session --count=2: return
+    super session
+
   powered-on_ := false
 
   power-on -> none:

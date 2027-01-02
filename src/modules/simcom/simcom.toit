@@ -66,6 +66,8 @@ abstract class SimcomCellular extends CipCellular:
             : COPS.automatic
         send-abortable_ session command
 
+      check-registration_ session registrations done
+
       wait-for-urc_ --session=session:
         done.get
 

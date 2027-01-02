@@ -69,6 +69,7 @@ abstract class LuatCellular extends CipCellular:
     try:
       registrations.do: session.set it [2]
       send-abortable_ session COPS-AUTOMATIC-NO-FORMAT_
+      check-registration_ session registrations done
       wait-for-urc_ --session=session:
         if done.get == "+CEREG":
           is-lte-connection_ = true
