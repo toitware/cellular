@@ -245,6 +245,8 @@ abstract class CellularBase implements Cellular:
             : COPS.automatic
         send-abortable_ session command
 
+      check-registration_ session registrations done
+
       wait-for-urc_ --session=session:
         if done.get == "+CGREG":
           is-lte-connection_ = true
@@ -256,6 +258,32 @@ abstract class CellularBase implements Cellular:
 
     on-connected_ session
     failed-to-connect = false
+
+  /**
+  Checks whether the modem is already registered on any of the $registrations.
+
+  When a modem is already registered (for example, after a warm restart), it
+    may not emit a new registration URC after enabling events or sending
+    `AT+COPS`. Querying the current status catches that case so $connect_
+    doesn't wait indefinitely for a URC that never arrives.
+  */
+  check-registration_ session/at.Session registrations/Set done/monitor.Latch -> none:
+    registrations.do: | command/string |
+      if done.has-value: return
+      result := session.read command --no-check
+      if not result: continue.do
+      result.responses.do: | response/List |
+        // Read response is "+CEREG: <n>,<stat>[,...]" (stat at index 1).
+        // If an unsolicited URC "+CEREG: <stat>[,...]" raced with the read,
+        // stat is at index 0 (single element or followed by non-int <lac>).
+        state := null
+        if response.size >= 2 and response[1] is int:
+          state = response[1]
+        else if response.size >= 1 and response[0] is int:
+          state = response[0]
+        if state == 1 or state == 5:
+          done.set command
+          return
 
   send-abortable_ session/at.Session command/at.Command -> at.Result:
     try:

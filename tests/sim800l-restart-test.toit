@@ -25,7 +25,11 @@ test --is-running/bool:
       is-initial = true
       "SHUT OK"
     else if command == "AT+CIPMUX=1": is-initial ? "OK" : "ERROR"
-    else if command == "AT+COPS=0,2": "OK\r\n\r\n+CGREG: 1"
+    else if command == "AT+COPS=0,2":
+      // An already-registered modem doesn't emit a new +CGREG URC.
+      was-running ? "OK" : "OK\r\n\r\n+CGREG: 1"
+    else if command == "AT+CGREG?":
+      was-running ? "+CGREG: 2,5\r\n\r\nOK" : "+CGREG: 2,2\r\n\r\nOK"
     else: "OK"
   pulses := 0
   // A pulse on the PWRKEY pin toggles the power.
